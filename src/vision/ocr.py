@@ -44,9 +44,9 @@ def _parse_tsv(output: str, min_confidence: float) -> list[OcrElement]:
     for row in reader:
         try:
             conf = float(row.get("conf") or -1)
-        except ValueError:
-            continue
-        if conf < 0:  # structural rows (page/block/para/line) have conf -1
+        except (ValueError, TypeError):
+            continue  # malformed TSV row: skip, never crash observation
+        if conf < 0 or conf > 100:  # structural rows conf -1; >100 garbage
             continue
         text = (row.get("text") or "").strip()
         if not text:
@@ -60,6 +60,8 @@ def _parse_tsv(output: str, min_confidence: float) -> list[OcrElement]:
             width = int(row["width"])
             height = int(row["height"])
         except (KeyError, TypeError, ValueError):
+            continue
+        if width < 0 or height < 0 or left < 0 or top < 0:
             continue
         bounds = Bounds(left=left, top=top, right=left + width, bottom=top + height)
         elements.append(OcrElement(text=text, confidence=confidence, bounds=bounds))

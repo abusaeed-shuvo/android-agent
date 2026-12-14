@@ -53,8 +53,11 @@ _SENSITIVE_WORDS = (
 
 
 def _find_element(obs: ScreenObservation, needle: str):
+    # Hierarchy elements only: OCR/visual text must never become a mock tap.
     n = needle.strip().lower()
     for el in obs.elements:
+        if el.source != "hierarchy":
+            continue
         if (
             n in (el.text or "").lower() or n in (el.content_description or "").lower()
         ) and el.bounds is not None:

@@ -89,6 +89,34 @@ class AndroidAgent:
             except (AdbError, OSError, ComparisonError) as exc:
                 s.errors.append(str(exc))
                 return self._finish(SessionStatus.FAILED, str(exc))
+            # Non-action statuses never reach approval/execution, in either
+            # mode. task_impossible = cannot complete with the current
+            # observation/capabilities, not permanently impossible.
+            if plan.status != "action_available":
+                s.planned_action_types = []
+                mapping = {
+                    "task_completed": (
+                        SessionStatus.COMPLETED,
+                        "task already completed (per planner observation)",
+                    ),
+                    "more_information_required": (
+                        SessionStatus.UNCERTAIN,
+                        "more information required",
+                    ),
+                    "task_impossible": (
+                        SessionStatus.FAILED,
+                        (
+                            "task cannot be completed with the current "
+                            "observation or available capabilities "
+                            "(not necessarily permanently impossible)"
+                        ),
+                    ),
+                }
+                status, default_msg = mapping[plan.status]
+                detail = (getattr(plan, "reasoning", "") or "").strip()
+                return self._finish(
+                    status, f"{default_msg}: {detail}" if detail else default_msg
+                )
             if not self.execute:
                 s.planned_action_types = [a.type for a in plan.actions]
                 return self._finish(

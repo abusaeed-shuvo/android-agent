@@ -8,12 +8,23 @@ Models are Pydantic so a :class:`ScreenObservation` serializes cleanly to JSON.
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 Source = Literal["hierarchy", "ocr"]
+
+# Provenance of a visually identified target. Only ``uiautomator`` targets
+# backed by a clickable hierarchy element are ever verified; ``tesseract``
+# and ``future_vision_model`` are unverified by construction (Phase 5).
+VisualSource = Literal["uiautomator", "tesseract", "future_vision_model"]
+
+VisualStatus = Literal["not_requested", "available", "empty", "unavailable"]
+
+# Phase 6: what kind of thing a vision-model candidate appears to be.
+VisualCandidateType = Literal["text", "icon", "button", "other"]
 
 
 class Bounds(BaseModel):
@@ -127,6 +138,136 @@ class OcrElement(BaseModel):
         return self.bounds.center_y if self.bounds is not None else None
 
 
+# --- Phase 5: visual observation -------------------------------------------
+# OCR text is *detected text*, not an Android interactive element. Visual
+# candidates derived from it are never verified clickable targets.
+
+_SECRET_WORD_RE = re.compile(
+    r"(?i)\b(password|passwd|passcode|pin|otp|secret|token|auth(?:entication|code)?"
+    r"|verification\s+code|one[- ]?time\s+code|api[-_ ]?key|access[-_ ]?key)\b"
+)
+# Long unbroken alphanumeric runs (token-like) and standalone digit runs of
+# PIN/OTP length. Applied per-token so ordinary words/labels pass.
+_TOKEN_LIKE_RE = re.compile(r"^[A-Za-z0-9+/=_-]{20,}$")
+_DIGIT_RUN_RE = re.compile(r"^\d{4,8}$")
+
+
+def is_sensitive_text(text: str) -> bool:
+    """True if ``text`` looks like a password/PIN/OTP/token (never prompt/log).
+
+    Conservative by design: secret keywords, token-like runs (>=20 chars,
+    mixed classes or long), and standalone 4-8 digit runs are sensitive.
+    Context matters only through keywords (e.g. "PIN 4821" is sensitive;
+    a bare year-like "2026" alone is a 4-digit run and is treated sensitive
+    -- the safe direction for prompts/logs).
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    if _SECRET_WORD_RE.search(raw):
+        return True
+    for tok in re.findall(r"[A-Za-z0-9+/=_-]+", raw):
+        if _DIGIT_RUN_RE.fullmatch(tok):
+            return True
+        if _TOKEN_LIKE_RE.fullmatch(tok) and (
+            any(c.isdigit() for c in tok) or len(tok) >= 32
+        ):
+            return True
+    return False
+
+
+class VisualText(BaseModel):
+    """Text recognized in the screenshot (OCR). Not an interactive element."""
+
+    text: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    bounds: Bounds | None = None
+    source: VisualSource = "tesseract"
+    within_display: bool | None = None
+
+    @property
+    def center_x(self) -> int | None:
+        return self.bounds.center_x if self.bounds is not None else None
+
+    @property
+    def center_y(self) -> int | None:
+        return self.bounds.center_y if self.bounds is not None else None
+
+
+class VisualElement(BaseModel):
+    """A visually identified *possible* target with provenance.
+
+    ``verified_clickable`` is True only for ``uiautomator`` targets backed
+    by a clickable hierarchy element. OCR/vision-model candidates are
+    always unverified in this phase; their centre must never be silently
+    converted into an executable tap.
+    """
+
+    label: str = ""
+    bounds: Bounds | None = None
+    source: VisualSource
+    # Phase 6 (vision-model candidates only; default keeps OCR/hierarchy
+    # construction unchanged): text / icon / button-like / other.
+    candidate_type: VisualCandidateType = "other"
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    verified_clickable: bool = False
+    within_display: bool | None = None
+
+    @model_validator(mode="after")
+    def _check_verified(self) -> VisualElement:
+        if self.verified_clickable and self.source != "uiautomator":
+            raise ValueError(
+                "only uiautomator-backed targets may be verified_clickable; "
+                f"{self.source!r} targets are unverified"
+            )
+        return self
+
+    @property
+    def center_x(self) -> int | None:
+        return self.bounds.center_x if self.bounds is not None else None
+
+    @property
+    def center_y(self) -> int | None:
+        return self.bounds.center_y if self.bounds is not None else None
+
+
+class VisualObservation(BaseModel):
+    """Visual (screenshot-derived) observation alongside the hierarchy.
+
+    ``status`` distinguishes not-requested / available / empty (ran, found
+    nothing) / unavailable (e.g. Tesseract missing). ``limitations`` is
+    human-readable and never contains recognized screen text.
+    """
+
+    status: VisualStatus = "not_requested"
+    width: int | None = None
+    height: int | None = None
+    texts: list[VisualText] = Field(default_factory=list)
+    candidates: list[VisualElement] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    # Phase 6: optional multimodal-provider result summary. Candidates from
+    # the vision model live in ``candidates`` with source=
+    # "future_vision_model" (always unverified). ``screen_description`` /
+    # ``visible_text`` are secret-filtered and size-capped by trusted code.
+    vision_status: VisualStatus | None = None
+    screen_description: str = ""
+    visible_text: list[str] = Field(default_factory=list)
+    target_visible: bool | None = None
+    ambiguous: bool = False
+    uncertainties: list[str] = Field(default_factory=list)
+    screenshot_sha256: str = (
+        ""  # trusted-code hash of analyzed screenshot (approval binding)
+    )
+
+    @property
+    def verified_candidates(self) -> list[VisualElement]:
+        return [c for c in self.candidates if c.verified_clickable]
+
+    @property
+    def unverified_candidates(self) -> list[VisualElement]:
+        return [c for c in self.candidates if not c.verified_clickable]
+
+
 class ScreenshotInfo(BaseModel):
     path: str
     width: int | None = None
@@ -202,6 +343,9 @@ class ScreenObservation(BaseModel):
     screenshot: ScreenshotInfo | None = None
     elements: list[UiElement] = Field(default_factory=list)
     ocr: list[OcrElement] = Field(default_factory=list)
+    # Phase 5: optional screenshot-derived visual observation. None when
+    # visual extraction was not requested (backward compatible).
+    visual: VisualObservation | None = None
 
     @classmethod
     def now(cls, **kwargs: object) -> ScreenObservation:

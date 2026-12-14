@@ -24,9 +24,17 @@ from vision.models import (
     ScreenObservation,
     ScreenshotInfo,
     UiElement,
+    is_sensitive_text,
     merge_elements,
 )
 from vision.ocr import OcrError, run_ocr
+from vision.vision_provider import (
+    VisionProvider,
+    VisionProviderError,
+    analyze_screenshot_file,
+    vision_result_to_visual_elements,
+)
+from vision.visual import DEFAULT_MAX_VISUAL_RESULTS, _iou, build_visual_from_screenshot
 
 ROOT = Path(__file__).resolve().parents[2]
 SCREENSHOTS = ROOT / "screenshots"
@@ -102,6 +110,78 @@ def device_summary(info: DeviceInfo) -> DeviceSummary:
     )
 
 
+def _apply_vision(
+    visual_obs, path, width, height, provider, task_hint="", max_results=None
+):
+    """Merge optional vision result into visual_obs; degrade on any error."""
+    cap = max_results or DEFAULT_MAX_VISUAL_RESULTS
+    if provider is None:
+        return visual_obs
+    try:
+        result = analyze_screenshot_file(
+            provider, path, width=width, height=height, task_hint=task_hint
+        )
+    except VisionProviderError as exc:
+        visual_obs.vision_status = "unavailable"
+        visual_obs.limitations.append(
+            f"vision model unavailable ({exc.kind}: {exc}); hierarchy/OCR unchanged"
+        )
+        visual_obs.screenshot_sha256 = ""
+        return visual_obs
+    except Exception as exc:  # noqa: BLE001 - provider must never break observation
+        visual_obs.vision_status = "unavailable"
+        visual_obs.limitations.append(
+            f"vision model error ({type(exc).__name__}); hierarchy/OCR unchanged"
+        )
+        return visual_obs
+    visual_obs.vision_status = (
+        "empty"
+        if (result.ambiguous or not result.candidates) and not result.screen_description
+        else "available"
+    )
+    visual_obs.screen_description = result.screen_description[:500]
+    visual_obs.visible_text = [
+        t for t in result.visible_text if not is_sensitive_text(t)
+    ][:20]
+    visual_obs.target_visible = result.target_visible
+    visual_obs.ambiguous = result.ambiguous
+    visual_obs.uncertainties = list(result.uncertainties)[:10]
+    visual_obs.screenshot_sha256 = result.screenshot_sha256
+    if result.ambiguous:
+        visual_obs.limitations.append(
+            "vision model reported ambiguous screen; no vision candidates accepted"
+        )
+        return visual_obs
+    existing = list(visual_obs.candidates)
+    added = []
+    for cand in vision_result_to_visual_elements(result):
+        if is_sensitive_text(cand.label) or cand.bounds is None:
+            continue
+        dup = any(
+            e.bounds is not None
+            and _iou(cand.bounds, e.bounds) >= 0.5
+            and cand.label.strip().lower() == e.label.strip().lower()
+            for e in existing + added
+        )
+        same_centre_verified = any(
+            e.verified_clickable
+            and e.bounds is not None
+            and e.bounds.center_x == cand.bounds.center_x
+            and e.bounds.center_y == cand.bounds.center_y
+            for e in existing
+        )
+        if dup or same_centre_verified:
+            continue
+        added.append(cand)
+    verified = [c for c in visual_obs.candidates if c.verified_clickable]
+    unverified = [c for c in visual_obs.candidates if not c.verified_clickable]
+    visual_obs.candidates = (verified + unverified + added)[:cap]
+    visual_obs.limitations.append(
+        "vision-model candidates are unverified suggestions requiring explicit one-time human approval; never auto-tapped"
+    )
+    return visual_obs
+
+
 def observe_screen(
     output: str | Path | None = None,
     *,
@@ -112,30 +192,83 @@ def observe_screen(
     ocr: bool = False,
     min_ocr_confidence: float = 0.0,
     quiet: bool = False,
+    visual: bool = False,
+    max_ocr_results: int | None = None,
+    vision_provider: VisionProvider | None = None,
+    vision_task_hint: str = "",
 ) -> ScreenObservation:
     """Capture a screenshot and build a unified observation.
 
     Observation only — this never taps, swipes, types, or navigates. Device
     info is fetched best-effort (``get_device_info`` tolerates failures);
     hierarchy/OCR results degrade to empty lists only when not requested.
+
+    Phase 5: ``visual=True`` implies OCR extraction and additionally
+    populates ``ScreenObservation.visual``. In the visual path OCR failure
+    degrades to ``visual.status="unavailable"`` instead of crashing.
+    Direct ``ocr=True`` (legacy) behaviour is unchanged: OcrError propagates.
     """
     active = client or _default_client(serial, timeout)
     path = capture_screen(output, client=active, quiet=quiet)
     info = active.get_device_info()
     hierarchy_elements: list[UiElement] = []
+    hierarchy_error: str | None = None
     if hierarchy:
-        hierarchy_elements = capture_hierarchy(
-            active, width=info.width, height=info.height
-        )
-    ocr_elements: list[OcrElement] = []
-    if ocr:
-        ocr_elements = run_ocr(path, min_confidence=min_ocr_confidence)
+        try:
+            hierarchy_elements = capture_hierarchy(
+                active, width=info.width, height=info.height
+            )
+        except HierarchyError as exc:
+            if not visual:
+                raise
+            # Phase 5 visual mode: a transient uiautomator failure must not
+            # destroy OCR observation (sparse/Unity screens). Degrade to an
+            # OCR-only observation and record the limitation below.
+            hierarchy_error = str(exc)
     img_w, img_h = _image_size(path)
+    visual_obs = None
+    ocr_elements: list[OcrElement] = []
+    if visual:
+        if ocr:
+            ocr_elements = run_ocr(path, min_confidence=min_ocr_confidence)
+        visual_obs = build_visual_from_screenshot(
+            path,
+            hierarchy_elements,
+            width=img_w if img_w is not None else info.width,
+            height=img_h if img_h is not None else info.height,
+            min_confidence=min_ocr_confidence,
+            max_results=max_ocr_results,
+            ocr_elements=ocr_elements if ocr else None,
+        )
+        if not ocr:
+            ocr_elements = [
+                OcrElement(text=t.text, confidence=t.confidence, bounds=t.bounds)
+                for t in visual_obs.texts
+            ]
+        if hierarchy_error is not None:
+            visual_obs.limitations.append(
+                f"hierarchy unavailable ({hierarchy_error}); OCR-only observation"
+            )
+        if vision_provider is not None:
+            visual_obs = _apply_vision(
+                visual_obs,
+                path,
+                img_w if img_w is not None else info.width,
+                img_h if img_h is not None else info.height,
+                vision_provider,
+                task_hint=vision_task_hint,
+                max_results=max_ocr_results,
+            )
+    elif ocr:
+        ocr_elements = run_ocr(path, min_confidence=min_ocr_confidence)
+    if max_ocr_results is not None and max_ocr_results > 0:
+        ocr_elements = ocr_elements[:max_ocr_results]
     return ScreenObservation.now(
         device=device_summary(info),
         screenshot=ScreenshotInfo(path=str(path), width=img_w, height=img_h),
         elements=merge_elements(hierarchy_elements, ocr_elements),
         ocr=ocr_elements,
+        visual=visual_obs,
     )
 
 
@@ -169,6 +302,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="minimum OCR confidence 0..1 (default: 0.0)",
+    )
+    parser.add_argument(
+        "--visual",
+        action="store_true",
+        help="also build Phase-5 visual observation (OCR texts + unverified "
+        "candidates; OCR failure degrades gracefully, never crashes)",
+    )
+    parser.add_argument(
+        "--max-ocr-results",
+        type=int,
+        default=None,
+        help="cap OCR/visual results (default: visual cap 50)",
     )
     parser.add_argument(
         "--json",
@@ -230,13 +375,15 @@ def main(argv: list[str] | None = None) -> None:
                 )
             return
         client = _default_client(args.serial, args.timeout)
-        if args.hierarchy or args.ocr or args.json:
+        if args.hierarchy or args.ocr or args.visual or args.json:
             observation = observe_screen(
                 args.output,
                 client=client,
                 hierarchy=args.hierarchy,
                 ocr=args.ocr,
                 min_ocr_confidence=args.min_ocr_confidence,
+                visual=args.visual,
+                max_ocr_results=args.max_ocr_results,
                 quiet=args.json,
             )
             if args.json:
@@ -244,6 +391,15 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 print(f"elements: {len(observation.elements)}")
                 print(f"ocr results: {len(observation.ocr)}")
+                if observation.visual is not None:
+                    v = observation.visual
+                    print(f"visual status: {v.status}")
+                    print(
+                        f"visual unverified candidates: {len(v.unverified_candidates)}"
+                    )
+                    print(f"visual verified candidates: {len(v.verified_candidates)}")
+                    for lim in v.limitations:
+                        print(f"visual limitation: {lim}")
             return
         if args.info:
             get_device_info(client=client)

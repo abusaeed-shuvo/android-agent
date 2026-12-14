@@ -52,8 +52,10 @@ def test_malformed_unsupported_and_oversized_rejected():
         AgentAction(type="wait", seconds=999)
     with pytest.raises(ValidationError):
         AgentAction.model_validate({"type": "tap", "x": 1, "y": 2, "shell": "rm -rf /"})
+    with pytest.raises(ValidationError):
+        Plan(actions=[])  # action_available default requires >=1 action
     with pytest.raises(PlanValidationError):
-        validate_plan(Plan(actions=[]), 1080, 2400)
+        validate_plan(Plan(status="task_completed", actions=[]), 1080, 2400)
     big = Plan(actions=[AgentAction(type="wait", seconds=1) for _ in range(3)])
     with pytest.raises(PlanValidationError):
         validate_plan(big, 1080, 2400, max_actions=2)

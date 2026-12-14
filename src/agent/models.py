@@ -22,6 +22,15 @@ from vision.models import validate_coordinates
 ActionType = Literal["tap", "swipe", "type_text", "press_key", "wait"]
 VerificationStatus = Literal["success", "failure", "uncertain"]
 Sensitivity = Literal["sensitive", "not_sensitive", "uncertain"]
+# Planner outcome. Only "action_available" may carry actions / reach the
+# executor. "task_impossible" means cannot be completed with the current
+# observation or available capabilities -- not permanently impossible.
+PlanStatus = Literal[
+    "action_available",
+    "task_completed",
+    "more_information_required",
+    "task_impossible",
+]
 ConditionKind = Literal[
     "expected_text", "expected_element", "screen_changed", "screen_unchanged"
 ]
@@ -183,6 +192,8 @@ class VerificationCondition(BaseModel):
 
 class Plan(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # Backward-compatible: mock/manual plans default to action_available.
+    status: PlanStatus = "action_available"
     reasoning: str = ""
     actions: list[AgentAction] = Field(default_factory=list)
     expected_outcome: str = ""
@@ -190,6 +201,18 @@ class Plan(BaseModel):
     requires_confirmation: bool = False
     is_complete: bool = True
     planner: str = "deterministic-mock"
+
+    @model_validator(mode="after")
+    def _check_status(self):
+        if self.status == "action_available" and not self.actions:
+            raise ValueError("action_available plan requires at least one action")
+        if self.status != "action_available" and self.actions:
+            raise ValueError(f"{self.status} plan must have no actions")
+        return self
+
+    @property
+    def is_actionable(self) -> bool:
+        return self.status == "action_available"
 
     @property
     def sensitive_actions(self):
@@ -213,6 +236,10 @@ def validate_plan(
 ) -> Plan:
     if max_actions <= 0:
         raise PlanValidationError(f"max_actions must be positive, got {max_actions}")
+    if plan.status != "action_available":
+        raise PlanValidationError(
+            f"Plan with status {plan.status!r} is not executable and must not be validated for execution"
+        )
     if not plan.actions:
         raise PlanValidationError("Plan contains no actions")
     if len(plan.actions) > max_actions:

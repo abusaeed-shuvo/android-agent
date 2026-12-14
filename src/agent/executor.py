@@ -28,6 +28,18 @@ class Executor:
     def execute_plan(
         self, plan: Plan, *, should_cancel: Callable[[], bool] | None = None
     ) -> list[ActionResult]:
+        # Hard guard: non-action statuses must never reach device actions,
+        # even if a future caller forgets to branch on plan.status.
+        if plan.status != "action_available":
+            return [
+                ActionResult(
+                    index=i,
+                    action_type=a.type,
+                    status="failed",
+                    error=f"non-action plan status {plan.status!r} must not execute",
+                )
+                for i, a in enumerate(plan.actions)
+            ]
         results = []
         for i, action in enumerate(plan.actions):
             if should_cancel and should_cancel():

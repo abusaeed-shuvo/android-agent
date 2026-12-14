@@ -97,15 +97,17 @@ def test_payload_has_compact_screen_and_system_rules():
     assert user.rstrip().endswith("/no_think")
     assert "center=200,230" in user and "Settings" in user
     assert "untrusted" in SYSTEM_PROMPT and "screen_data" in SYSTEM_PROMPT
-    assert "at least one action" in user
-    assert "instead of an empty actions array" in user
+    assert "exactly one status" in user
+    assert "empty actions" in user
 
 
 def test_prompt_requires_one_action_and_gives_examples():
     for snippet in (
-        "MUST contain at least one action",
-        'Never return "actions": []',
-        '{"error": "reason"}',
+        '"action_available"',
+        '"task_completed"',
+        '"more_information_required"',
+        '"task_impossible"',
+        "current",
         '{"type":"tap","x":200,"y":230,"label":"Settings"}',
         '{"type":"swipe","x1":540,"y1":1800,"x2":540,"y2":900,"duration_ms":300}',
         '{"type":"type_text","text":"hello"}',
@@ -115,8 +117,10 @@ def test_prompt_requires_one_action_and_gives_examples():
         "actual visible UI elements",
         "Never invent elements",
         '"Settings" element is visible, tap its center',
-        "Settings is not visible",
-        "supported by the observation and the task",
+        "generic filler",
+        "trusted code rejects any tap",
+        "empty or nearly empty",
+        "permanently impossible",
     ):
         assert snippet in SYSTEM_PROMPT, snippet
 
@@ -171,7 +175,7 @@ def test_empty_actions_reports_field_loc():
     with pytest.raises(LlmPlannerError) as ei:
         p.plan("open settings", obs_with())
     msg = str(ei.value)
-    assert "actions:too_short" in msg
+    assert "value_error" in msg
     assert p.last_response_valid is False
     assert p.last_debug_structure is None  # debug is opt-in only
 
@@ -181,7 +185,7 @@ def test_missing_actions_reports_field_loc():
         planner(FakeTransport(body=envelope(json.dumps({"reasoning": "x"})))).plan(
             "open settings", obs_with()
         )
-    assert "actions:missing" in str(ei.value)
+    assert "value_error" in str(ei.value)
 
 
 def test_validation_error_never_leaks_values():
@@ -218,10 +222,10 @@ def test_debug_off_by_default():
 
 def test_too_many_actions_rejected():
     raw = json.loads(VALID)
-    raw["actions"] = [{"type": "wait", "seconds": 1}] * 11
+    raw["actions"] = [{"type": "tap", "x": 200, "y": 230, "label": "Settings"}] * 11
     with pytest.raises(LlmPlannerError, match="max_actions|validation"):
         planner(FakeTransport(body=envelope(json.dumps(raw))), max_actions=10).plan(
-            "x", obs_with()
+            "open settings", obs_with()
         )
 
 
@@ -330,7 +334,8 @@ def test_prompt_injection_in_screen_text_is_data_only():
     planner(t).plan(
         "open settings",
         ScreenObservation.now(
-            device=DeviceSummary(width=1080, height=2400), elements=[evil]
+            device=DeviceSummary(width=1080, height=2400),
+            elements=[evil, *obs_with().elements],
         ),
     )
     user = t.posts[0][1]["messages"][1]["content"]
