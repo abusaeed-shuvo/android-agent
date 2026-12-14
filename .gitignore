@@ -1,0 +1,76 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.cache/
+
+# --- Virtual environments & uv ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Environment / secrets / local config ---
+.env
+.env.*
+!.env.example
+*.local.toml
+.local/
+
+# --- Editors & operating systems ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Android agent runtime artifacts ---
+# Generated screenshots (keep the directory via .gitkeep)
+screenshots/*.png
+screenshots/*.jpg
+screenshots/*.jpeg
+screenshots/*.webp
+!screenshots/.gitkeep
+# Screen recordings
+*.mp4
+*.mkv
+*.webm
+# Runtime logs & diagnostics (keep the directory via .gitkeep)
+logs/*.log
+logs/*.txt
+!logs/.gitkeep
+# Temporary ADB output
+*.adb-out
+adb-*.txt
+# Local model weights & downloaded model caches
+models/
+*.gguf
+*.safetensors
+*.onnx
+*.pth
+*.pt
+.huggingface/
+.cache/huggingface/
+# Generated artifacts & temporary test outputs
+artifacts/
+tmp/
+temp/
