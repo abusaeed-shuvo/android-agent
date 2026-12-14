@@ -92,10 +92,42 @@ def test_payload_has_compact_screen_and_system_rules():
     planner(t).plan("open settings", obs_with())
     payload = t.posts[0][1]
     assert t.posts[0][0].endswith("/v1/chat/completions")
-    assert payload["response_format"] == {"type": "json_object"}
+    assert payload["response_format"] == {"type": "text"}
     user = payload["messages"][1]["content"]
+    assert user.rstrip().endswith("/no_think")
     assert "center=200,230" in user and "Settings" in user
     assert "untrusted" in SYSTEM_PROMPT and "screen_data" in SYSTEM_PROMPT
+    assert "at least one action" in user
+    assert "instead of an empty actions array" in user
+
+
+def test_prompt_requires_one_action_and_gives_examples():
+    for snippet in (
+        "MUST contain at least one action",
+        'Never return "actions": []',
+        '{"error": "reason"}',
+        '{"type":"tap","x":200,"y":230,"label":"Settings"}',
+        '{"type":"swipe","x1":540,"y1":1800,"x2":540,"y2":900,"duration_ms":300}',
+        '{"type":"type_text","text":"hello"}',
+        '{"type":"press_key","key":"HOME"}',
+        '{"type":"wait","seconds":1}',
+        "Settings opens",
+        "actual visible UI elements",
+        "Never invent elements",
+        '"Settings" element is visible, tap its center',
+        "Settings is not visible",
+        "supported by the observation and the task",
+    ):
+        assert snippet in SYSTEM_PROMPT, snippet
+
+
+def test_json_schema_opt_in_preserved():
+    t = FakeTransport(body=envelope(VALID))
+    planner(t, use_json_schema=True).plan("open settings", obs_with())
+    rf = t.posts[0][1]["response_format"]
+    assert rf["type"] == "json_schema"
+    assert rf["json_schema"]["name"] == "plan"
+    assert rf["json_schema"]["schema"]["type"] == "object"
 
 
 def test_think_block_stripped():
@@ -130,6 +162,58 @@ def test_invalid_plans_rejected(raw):
     body = envelope(json.dumps(raw))
     with pytest.raises(LlmPlannerError):
         planner(FakeTransport(body=body)).plan("open settings", obs_with())
+
+
+def test_empty_actions_reports_field_loc():
+    raw = json.loads(VALID)
+    raw["actions"] = []
+    p = planner(FakeTransport(body=envelope(json.dumps(raw))))
+    with pytest.raises(LlmPlannerError) as ei:
+        p.plan("open settings", obs_with())
+    msg = str(ei.value)
+    assert "actions:too_short" in msg
+    assert p.last_response_valid is False
+    assert p.last_debug_structure is None  # debug is opt-in only
+
+
+def test_missing_actions_reports_field_loc():
+    with pytest.raises(LlmPlannerError) as ei:
+        planner(FakeTransport(body=envelope(json.dumps({"reasoning": "x"})))).plan(
+            "open settings", obs_with()
+        )
+    assert "actions:missing" in str(ei.value)
+
+
+def test_validation_error_never_leaks_values():
+    raw = json.loads(VALID)
+    raw["actions"] = [{"type": "press_key", "key": "hunter2-secret-token"}]
+    raw["reasoning"] = "hunter2-secret-screen"
+    with pytest.raises(LlmPlannerError) as ei:
+        planner(FakeTransport(body=envelope(json.dumps(raw)))).plan(
+            "type it", obs_with()
+        )
+    assert "hunter2" not in str(ei.value)
+
+
+def test_debug_structure_shows_shape_not_values(capsys):
+    raw = json.loads(VALID)
+    raw["actions"] = []
+    raw["reasoning"] = "SECRET-SCREEN-TEXT"
+    p = planner(FakeTransport(body=envelope(json.dumps(raw))), debug=True)
+    with pytest.raises(LlmPlannerError):
+        p.plan("open settings", obs_with())
+    assert p.last_debug_structure is not None
+    assert "actions=list(len=0)" in p.last_debug_structure
+    assert "SECRET-SCREEN-TEXT" not in p.last_debug_structure
+    err = capsys.readouterr().err
+    assert "[llm-debug]" in err
+    assert "SECRET-SCREEN-TEXT" not in err
+
+
+def test_debug_off_by_default():
+    p = planner(FakeTransport(body=envelope(VALID)))
+    assert p.debug is False
+    assert p.last_debug_structure is None
 
 
 def test_too_many_actions_rejected():

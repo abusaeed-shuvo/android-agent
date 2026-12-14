@@ -84,6 +84,11 @@ def build_parser():
         action="store_true",
         help="request llama.cpp json_schema constrained decoding (server must support it)",
     )
+    p.add_argument(
+        "--llm-debug",
+        action="store_true",
+        help="print a structure-only summary (keys/lengths/types, never values) of the model output to stderr on failure",
+    )
     return p
 
 
@@ -107,6 +112,7 @@ def main(argv=None):
                 max_actions=args.max_actions,
                 allow_nonlocal=args.llm_allow_nonlocal,
                 use_json_schema=args.llm_json_schema,
+                debug=args.llm_debug,
             )
         except LlmPlannerError as exc:
             print(f"Error: {exc}", file=sys.stderr)
