@@ -34,21 +34,33 @@ Goal: talk to a real Android device reliably and safely over ADB.
 
 Goal: know what is on the screen, not just capture it.
 
-- ❌ OCR integration
-- ❌ UI element identification (hierarchy/other signals)
-- ❌ Human- and model-readable screen descriptions
-- ❌ Coordinate mapping and validation against the *detected* display size
-- ❌ Screenshot-based verification that an action had the intended effect
+- ✅ OCR integration — optional Tesseract executable via subprocess
+  (`src/vision/ocr.py`); clear install error when unavailable; works offline
+  on saved screenshots; confidence filtering
+- ✅ UI element identification — `uiautomator dump` hierarchy parsed into
+  `UiElement`s (`src/vision/hierarchy.py`)
+- ✅ Human- and model-readable screen descriptions — unified
+  `ScreenObservation` JSON (`src/vision/models.py`,
+  `screen_observer.py --hierarchy/--ocr/--json`), hierarchy/OCR de-duplicated
+  with `source` preserved
+- ✅ Coordinate mapping and validation against the *detected* display size —
+  `bounds_center`, `validate_coordinates`, `is_within_display`,
+  `tap_coordinates` (observation only; nothing taps)
+- ✅ Screenshot comparison — OpenCV diff of two saved screenshots
+  (`src/vision/comparison.py`, `--compare BEFORE AFTER`); reports visual
+  change only and does **not** prove an action succeeded
+- ⚠️ Screenshot-based verification that an action had the intended effect —
+  visual-change detection exists; no action-result verification yet
 
 ## Phase 3 — Agent functionality
 
 Goal: turn a natural-language instruction into verified device actions.
 
-- ❌ Natural-language task interpretation
-- ❌ Observation → planning → action → verification loop
-- ❌ Multi-step task execution
-- ❌ Safe action policies (allow-lists, confirmations, dry-run by default)
-- ❌ Recovery from failed or unexpected actions
+- ⚠️ Natural-language task interpretation — deterministic mock planner only (tiny explicit grammar; ambiguous tasks rejected). Real NLU is Phase 4
+- ✅ Observation → planning → action → verification loop — bounded, single-pass unless planner returns `is_complete=False` (`src/agent/`)
+- ⚠️ Multi-step task execution — loop supports it via `is_complete=False` plans; mock planner only emits single-step plans
+- ✅ Safe action policies (allow-lists, confirmations, dry-run by default) — `--execute` + approval; sensitive/uncertain actions re-confirmed; no retries
+- ⚠️ Recovery from failed or unexpected actions — stops safely on failure/uncertainty and reports; no automatic recovery/retry by design
 
 ## Phase 4 — AI integration
 
@@ -59,9 +71,9 @@ Goal: optional intelligence that still runs on modest hardware.
 - ❌ Optional external model providers
 - ❌ Resource-aware inference suitable for low-memory systems
 
-Note: `numpy`, `opencv-python`, `pillow`, and `pydantic` are already declared in
-`pyproject.toml` in preparation for this and Phase 2 work, but are not used by
-the current code.
+Note: `numpy`, `opencv-python`, `pillow`, and `pydantic` are declared in
+`pyproject.toml` and now used by the Phase 2 vision code; OCR additionally
+uses the optional system `tesseract` executable (no new Python deps).
 
 ## Phase 5 — Usability
 

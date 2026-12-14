@@ -146,6 +146,20 @@ class AdbClient:
             or b""
         )
 
+    def pull(
+        self,
+        remote_path: str,
+        local_path: str,
+        *,
+        timeout: float | None = None,
+    ) -> None:
+        """Pull one file from the device (arg-list, timeout-aware, no retry)."""
+        self.run(
+            [*self.base_command(), "pull", remote_path, local_path],
+            timeout=timeout,
+            text=True,
+        )
+
     def is_adb_available(self) -> bool:
         return shutil.which(self.adb_path) is not None or Path(self.adb_path).is_file()
 

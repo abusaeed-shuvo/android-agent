@@ -34,7 +34,46 @@ released yet. Everything below is unreleased work in progress.
 - Empty placeholder directories `src/agent/`, `screenshots/`, and `logs/`
   (with `.gitkeep`) for the planned agent loop, captures, and logs.
 
+- Phase 2 screen understanding (observation only — no new device actions):
+  - `src/vision/models.py`: Pydantic `Bounds`, `UiElement`, `OcrElement`,
+    `ScreenshotInfo`, `DeviceSummary`, `ScreenObservation` (safe JSON
+    serialization), plus `bounds_center`, `validate_coordinates`,
+    `is_within_display`, `tap_coordinates`, hierarchy/OCR de-duplication
+    with `source` preserved.
+  - `src/vision/hierarchy.py`: `uiautomator dump` extraction via the shared
+    ADB client (new `AdbClient.pull()` in `src/device/adb.py`); stdlib XML
+    parsing into elements with text/content-desc/resource-id/class/package,
+    clickable/scrollable/focused/enabled and bounds validated against the
+    display; unique remote temp path, local temp file, cleanup in `finally`.
+  - `src/vision/ocr.py`: optional Tesseract OCR via subprocess (argument
+    list, timeout, TSV parsing, confidence filtering, bounds/center
+    conversion); clear Linux install hint when `tesseract` is missing;
+    works offline on saved screenshots.
+  - `src/vision/comparison.py`: OpenCV comparison of two saved screenshots —
+    changed flag, changed-pixel percentage, mean absolute difference,
+    dimensions; configurable noise/change thresholds; dimension mismatches
+    reported instead of silently resized.
+  - `screen_observer.py` CLI: `--hierarchy`, `--ocr`, `--json`,
+    `--min-ocr-confidence`, `--compare BEFORE AFTER` (fully offline),
+    `--compare-threshold`, `--change-threshold`. In `--json` mode stdout is
+    pure JSON (progress goes to stderr). Existing `--output`/`--info`/
+    `--serial`/`--timeout` behavior and `capture_screen()`/`get_device_info()`
+    APIs are unchanged.
+  - Tests: `tests/test_hierarchy.py`, `tests/test_comparison.py`,
+    `tests/test_ocr.py`, `tests/test_models.py`, plus Phase 2 CLI tests in
+    `tests/test_screen_observer.py` (all mocked; no device required).
+
+- Phase 3 agent loop (model-independent orchestration, no AI yet):
+  - `src/agent/models.py`: Pydantic allow-list actions (tap/swipe/type_text/press_key/wait), Plan, ActionResult, VerificationResult, AgentSession; coordinate/key/duration/text-length/wait/max-actions validation; tri-state sensitivity; typed text redacted from descriptions/logs.
+  - `src/agent/planner.py`: `Planner` protocol + `DeterministicMockPlanner` (tiny explicit grammar; ambiguous tasks rejected). Phase 4 LLM planner plugs in here.
+  - `src/agent/executor.py`: maps validated actions to existing `ADBController`; dry-run preserved; stop-on-first-failure, no retries, cancellation between actions.
+  - `src/agent/verifier.py`: re-observe + conditions (expected_text/expected_element/screen_changed/screen_unchanged) -> SUCCESS/FAILURE/UNCERTAIN; a changed screenshot alone never proves success.
+  - `src/agent/agent.py` + `cli.py`: bounded observe->plan->validate->approve->act->verify loop; `--execute` + interactive approval, separate confirmation for sensitive/uncertain actions; redacted JSONL session log in `logs/` (git-ignored). Invocation: `uv run python src/agent/cli.py "go home"` (dry-run by default). Tests: `tests/test_agent_models.py`, `test_agent_executor.py`, `test_agent_verifier_loop.py` (all mocked, no device).
+
 ### Known limitations of the unreleased code
 
 - Display size now detected from the device; dry-run falls back to 1080×2400
-  unless `--width/--height` are given. No OCR/screen understanding/AI yet.
+  unless `--width/--height` are given. Phase 2 adds observation-only screen
+  understanding (hierarchy, optional Tesseract OCR, screenshot comparison,
+  unified JSON); deterministic mock planner only (no AI/NLU yet), and a changed screenshot does not
+  prove an action succeeded.

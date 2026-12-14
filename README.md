@@ -43,9 +43,13 @@ Everything runs locally against your own device over a USB ADB connection.
 | Multi-device | ✅ Implemented | `--serial` on both CLIs (`adb -s <serial>`) |
 | Timeouts/errors | ✅ Implemented | Configurable `--timeout` (default 10s); clear `AdbError` messages; no silent retries |
 | Tests | ✅ Implemented | `uv run pytest` — mocked ADB, no phone required |
-| Action logging | ⚠️ Partial | Actions are printed to stdout; no log files or structured logging yet |
-| OCR / screen understanding | ❌ Planned | See [Roadmap](ROADMAP.md), Phase 2 |
-| Natural-language agent loop | ❌ Planned | See [Roadmap](ROADMAP.md), Phase 3 |
+| Action logging | ⚠️ Partial | Agent sessions append redacted JSONL to `logs/agent.jsonl` (git-ignored); controller actions print to stdout |
+| UI hierarchy extraction | ✅ Implemented | `uiautomator dump` via ADB; stdlib XML parsing; structured bounds, validated against the detected display |
+| OCR | ✅ Implemented (optional) | Tesseract executable via subprocess — system dependency, see [Screen understanding](#screen-understanding-phase-2) |
+| Screenshot comparison | ✅ Implemented | OpenCV pixel-diff on two saved files (offline); changed % + mean absolute difference |
+| Unified screen observation | ✅ Implemented | `ScreenObservation` JSON (device + screenshot + elements + OCR), hierarchy/OCR de-duplicated with source preserved |
+| Coordinate mapping | ✅ Implemented | Bounds → center coordinates, display validation helpers (observation only — never taps) |
+| Natural-language agent loop | ⚠️ Implemented (mock planner) | Bounded observe→plan→validate→approve→act→verify in `src/agent/`; deterministic mock planner only — no AI/NLU yet (Phase 4) |
 | AI / vision-language models | ❌ Planned | See [Roadmap](ROADMAP.md), Phase 4 |
 
 ## Architecture
@@ -58,16 +62,29 @@ Everything runs locally against your own device over a USB ADB connection.
 │ src/control/adb_controller  │ ───────────▶ │  text / keyevent │
 │  actions, dry-run, checks   │              └──────────────────┘
 └─────────────────────────────┘
-        src/agent/  (empty — agent loop planned)
+        src/agent/  (Phase 3 mock-planner loop)
 ```
 
 - `src/vision/screen_observer.py` — captures screenshots with
   `adb exec-out screencap -p`, validates that the result is a PNG, saves it
-  (timestamped by default), and prints device model/Android version on request.
+  (timestamped by default), prints device model/Android version on request,
+  and builds unified screen observations (`--hierarchy`, `--ocr`, `--json`,
+  offline `--compare BEFORE AFTER`).
+- `src/vision/hierarchy.py` — captures the Android UI hierarchy with
+  `uiautomator dump`, pulls the XML to a temporary file (unique remote path,
+  cleaned up on success and on error), and parses it into `UiElement`s.
+- `src/vision/ocr.py` — optional OCR: shells out to the **Tesseract**
+  executable (argument list, no `shell=True`) and parses its TSV output.
+- `src/vision/comparison.py` — OpenCV screenshot comparison: changed-pixel
+  percentage and mean absolute difference. A changed screenshot only means
+  the screen *looks* different; it does not prove an action succeeded.
+- `src/vision/models.py` — Pydantic models (`Bounds`, `UiElement`,
+  `OcrElement`, `ScreenObservation`) and coordinate helpers (centers,
+  display validation, tap-ready coordinates). Observation only.
 - `src/control/adb_controller.py` — wraps `adb shell input ...` behind a small
   `ADBController` class with `tap()`, `swipe()`, `text()`, and `key()` methods,
   coordinate validation, and a dry-run/`--execute` safety switch.
-- `src/agent/` — reserved for the future observation → planning → action →
+- `src/agent/` — Phase 3 agent loop: models, deterministic mock planner, executor, verifier, bounded loop + CLI (no AI yet) —
   verification loop. Currently empty.
 
 ## Project structure
@@ -89,7 +106,11 @@ Everything runs locally against your own device over a USB ADB connection.
 │   ├── control/
 │   │   └── adb_controller.py       # Tap, swipe, text (`--text`), key events (dry-run default)
 │   ├── vision/
-│   │   └── screen_observer.py      # Screenshot capture and device info
+│   │   ├── screen_observer.py      # Screenshot capture, device info, unified observation CLI
+│   │   ├── hierarchy.py            # uiautomator dump → UiElement parsing
+│   │   ├── ocr.py                  # Optional Tesseract OCR (subprocess)
+│   │   ├── comparison.py           # OpenCV screenshot diff (offline)
+│   │   └── models.py               # Pydantic screen models + coordinate helpers
 │   └── agent/                      # Empty — reserved for the agent loop
 ├── tests/                          # Pytest suite (mocked ADB; no device needed)
 ├── screenshots/                    # Captured screenshots (git-ignored, .gitkeep only)
@@ -107,8 +128,13 @@ Everything runs locally against your own device over a USB ADB connection.
 - **An Android device** with USB debugging enabled — or an Android emulator with ADB access
 
 Runtime dependencies declared in `pyproject.toml` (`numpy`, `opencv-python`,
-`pillow`, `pydantic`) are intended for the planned vision work and are not imported
-by the current code yet.
+`pillow`, `pydantic`) are used by the Phase 2 vision code. OCR additionally
+needs the **Tesseract** system executable (optional; never installed
+automatically):
+
+- Linux: `sudo apt install tesseract-ocr` (Debian/Ubuntu; other distros: use your package manager)
+- macOS: `brew install tesseract`
+- Windows: install [UB Mannheim Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) and ensure `tesseract` is on `PATH`
 
 ## Installation
 
@@ -170,6 +196,35 @@ uv run python src/vision/screen_observer.py --output screenshots/current.png
 uv run python src/vision/screen_observer.py --info
 ```
 
+### Screen understanding (Phase 2)
+
+```bash
+# Screenshot + UI hierarchy + device info as JSON (stdout stays pure JSON;
+# progress messages go to stderr)
+uv run python src/vision/screen_observer.py --hierarchy --json
+
+# Add OCR of the captured screenshot (requires the tesseract executable)
+uv run python src/vision/screen_observer.py --hierarchy --ocr --json
+
+# OCR only matters above a confidence floor (0..1)
+uv run python src/vision/screen_observer.py --ocr --json --min-ocr-confidence 0.6
+
+# Offline screenshot comparison: two saved files, no device contacted.
+# A changed screenshot only means the screen looks different — it does
+# NOT prove an action succeeded.
+uv run python src/vision/screen_observer.py --compare screenshots/before.png screenshots/after.png
+uv run python src/vision/screen_observer.py --compare before.png after.png --json --compare-threshold 8 --change-threshold 0.1
+```
+
+The unified `ScreenObservation` JSON contains a timestamp, a device summary,
+screenshot path/size, `elements` (hierarchy elements plus non-duplicate OCR
+results, each tagged with `source: "hierarchy" | "ocr"`), and the raw `ocr`
+list. Hierarchy/OCR de-duplication matches normalized text whose centers are
+within ~48 px. Coordinate helpers in `src/vision/models.py` (`bounds_center`,
+`validate_coordinates`, `is_within_display`, `tap_coordinates`) map bounds to
+tap-ready coordinates **without tapping anything** — Phase 2 is observation
+only.
+
 ### Dry-run mode (safe — nothing is sent to the phone)
 
 ```bash
@@ -219,13 +274,28 @@ uv run python src/control/adb_controller.py --help
 There is currently no configuration file or environment-variable settings.
 Behaviour is controlled purely by CLI flags (`--execute`, `--tap`, `--swipe`,
 `--swipe-duration`, `--text`, `--key`, `--serial`, `--timeout`, `--width`,
-`--height`, `--output`, `--info`) and by defaults in the source:
+`--height`, `--output`, `--info`, `--hierarchy`, `--ocr`, `--json`,
+`--min-ocr-confidence`, `--compare`, `--compare-threshold`,
+`--change-threshold`) and by defaults in the source:
 
 - display size detected via `wm size` on `--execute` (fallback `--width/--height`, else 1080×2400)
 - default swipe duration 300 ms (0–60000 ms); ADB timeout 10 s (`--timeout`)
 - screenshots directory `screenshots/` (next to the project root)
 
 Configuration management is planned for Phase 5 — see [Roadmap](ROADMAP.md).
+
+## Agent loop (Phase 3 — mock planner, no AI yet)
+
+```zsh
+# Dry-run: show what would happen; no device is contacted
+uv run python src/agent/cli.py "go home" --no-log
+uv run python src/agent/cli.py "type hello" --no-log
+uv run python src/agent/cli.py "Open Settings" --no-log   # rejected as ambiguous (mock planner)
+# Execute (asks for approval first; sensitive/uncertain actions re-confirmed)
+uv run python src/agent/cli.py "go home" --execute --serial <serial> --max-actions 5
+```
+
+Supported actions: `tap`, `swipe`, `type_text`, `press_key` (`BACK`/`HOME`/`ENTER`/`APP_SWITCH`), `wait` — each validated against the detected display. Dry-run is the default; execution requires `--execute` plus interactive approval. The deterministic mock planner understands only the tiny grammar in `--help`; everything else is rejected as ambiguous. No AI/NLU is implemented yet (Phase 4). Session logs (`logs/agent.jsonl`, git-ignored) record action types/statuses only — never typed text, screenshots, hierarchy XML, or OCR text.
 
 ## Troubleshooting
 
@@ -237,6 +307,8 @@ Configuration management is planned for Phase 5 — see [Roadmap](ROADMAP.md).
 | `ADB did not return a valid PNG image` | The device/emulator did not return PNG data — check `adb devices` state and retry |
 | `ValueError: Invalid X/Y coordinate` | Coordinates exceed the detected display; in dry-run use `--width/--height` matching your device |
 | `AdbError: ... timed out` / `failed (exit N)` on `--execute` | ADB timed out or failed (message shows command + stderr); re-run in dry-run mode to inspect it. Actions are never auto-retried |
+| `tesseract` not found (OCR) | Install Tesseract (`sudo apt install tesseract-ocr` on Debian/Ubuntu), or run without `--ocr`. OCR works offline on saved images |
+| `HierarchyError: Malformed UI hierarchy XML` | `uiautomator dump` output was unreadable (e.g. screen locked / dump interrupted); retry, or capture without `--hierarchy` |
 
 ## Known limitations
 
@@ -248,11 +320,10 @@ Configuration management is planned for Phase 5 — see [Roadmap](ROADMAP.md).
 - Only `BACK`, `HOME`, `ENTER`, and `APP_SWITCH` key events are allowed.
 - In dry-run mode the display falls back to 1080×2400 unless `--width/--height`
   are given (no device is contacted in dry-run).
-- Screenshots are saved but never inspected: no OCR, UI detection, or
-  verification of action results yet.
-- Output is printed to stdout only — no structured logging yet. Actions are
-  deliberately never retried (a repeat could duplicate tap/text input).
-- `src/agent/` is still empty (agent loop is Phase 3).
+- Screenshot comparison reports visual change only; it cannot prove an
+  action succeeded. OCR requires the optional Tesseract system executable.
+- The agent planner is a deterministic mock (tiny grammar: `go home`, `go back`, `press enter`, `recent apps`, `type <text>`, `tap <visible label>`, `swipe up/down/left/right`, `wait <n>s`); ambiguous tasks are rejected. Real understanding is Phase 4.
+- Verification distinguishes SUCCESS/FAILURE/UNCERTAIN; a changed screenshot alone never proves success, and uncertain results stop the session. Actions are deliberately never retried.
 
 ## Roadmap
 

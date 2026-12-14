@@ -74,3 +74,10 @@ models/
 artifacts/
 tmp/
 temp/
+
+# UI hierarchy dumps (temporary, contain screen text)
+screenshots/*.xml
+hierarchy*.xml
+# Agent session logs (redacted structured records only)
+logs/agent.jsonl
+logs/*.jsonl
