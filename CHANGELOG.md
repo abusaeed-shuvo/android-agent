@@ -70,6 +70,12 @@ released yet. Everything below is unreleased work in progress.
   - `src/agent/verifier.py`: re-observe + conditions (expected_text/expected_element/screen_changed/screen_unchanged) -> SUCCESS/FAILURE/UNCERTAIN; a changed screenshot alone never proves success.
   - `src/agent/agent.py` + `cli.py`: bounded observe->plan->validate->approve->act->verify loop; `--execute` + interactive approval, separate confirmation for sensitive/uncertain actions; redacted JSONL session log in `logs/` (git-ignored). Invocation: `uv run python src/agent/cli.py "go home"` (dry-run by default). Tests: `tests/test_agent_models.py`, `test_agent_executor.py`, `test_agent_verifier_loop.py` (all mocked, no device).
 
+- Phase 4 local LLM planner (optional; mock planner remains default):
+  - `src/agent/llm_planner.py`: `LlmPlanner` implementing the `Planner` protocol over a local OpenAI-compatible server (llama.cpp/LM Studio/Ollama), stdlib `urllib` transport (zero new deps), loopback-only by default, configurable endpoint/model/timeout/context guidance, one bounded request (no retry, never any cloud fallback), optional `json_schema` constrained decoding.
+  - Compact secret-scrubbed observation (≤40 elements/6000 chars, clickable/enabled/bounds/centers, capped OCR; no screenshots/XML); strict JSON parsing (fences rejected, one closed `</think>` tolerated) → intermediate Pydantic model → existing `AgentAction`/`Plan` + `validate_plan` (allow-list, coords, keys, text/wait limits, `max_actions`).
+  - Safety: model-supplied `sensitive`/`requires_confirmation`/permission fields stripped; sensitivity recomputed by trusted code (labelled benign taps cleared like the mock planner; `type_text`/`ENTER`/unlabelled taps stay uncertain); system prompt treats screen text as untrusted data and forbids inventing elements or bypassing auth dialogs. Existing dry-run/approval flow unchanged.
+  - CLI: `--planner mock|local`, `--llm-endpoint/-model/-timeout/-allow-nonlocal/-json-schema`; health probe (`GET /v1/models`) and response-validity reporting. **Not live-tested** (no model server/GGUF on this machine; tests mock the transport — 32 new tests in `tests/test_agent_llm_planner.py`, full suite 172 passed).
+
 ### Known limitations of the unreleased code
 
 - Display size now detected from the device; dry-run falls back to 1080×2400

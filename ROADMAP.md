@@ -56,7 +56,7 @@ Goal: know what is on the screen, not just capture it.
 
 Goal: turn a natural-language instruction into verified device actions.
 
-- ⚠️ Natural-language task interpretation — deterministic mock planner only (tiny explicit grammar; ambiguous tasks rejected). Real NLU is Phase 4
+- ⚠️ Natural-language task interpretation — deterministic mock planner (default) plus optional local-LLM planner (`--planner local`, text-only, strictly validated; live inference untested)
 - ✅ Observation → planning → action → verification loop — bounded, single-pass unless planner returns `is_complete=False` (`src/agent/`)
 - ⚠️ Multi-step task execution — loop supports it via `is_complete=False` plans; mock planner only emits single-step plans
 - ✅ Safe action policies (allow-lists, confirmations, dry-run by default) — `--execute` + approval; sensitive/uncertain actions re-confirmed; no retries
@@ -66,10 +66,10 @@ Goal: turn a natural-language instruction into verified device actions.
 
 Goal: optional intelligence that still runs on modest hardware.
 
-- ❌ Lightweight local vision-language models
-- ❌ Model/runtime abstraction so providers can be swapped
-- ❌ Optional external model providers
-- ❌ Resource-aware inference suitable for low-memory systems
+- ❌ Lightweight local vision-language models — text-only planning implemented; no screenshots/vision yet
+- ✅ Model/runtime abstraction so providers can be swapped — `Planner` protocol (`mock` | `local`); local LLM behind an OpenAI-compatible endpoint
+- ❌ Optional external model providers — deliberately not implemented; no cloud fallback
+- ⚠️ Resource-aware inference suitable for low-memory systems — small GGUF guidance documented (0.6B/1.7B Q4_K_M, ctx 4096); live inference quality untested
 
 Note: `numpy`, `opencv-python`, `pillow`, and `pydantic` are declared in
 `pyproject.toml` and now used by the Phase 2 vision code; OCR additionally

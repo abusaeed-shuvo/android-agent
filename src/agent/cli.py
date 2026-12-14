@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent.agent import AndroidAgent
 from agent.executor import Executor
+from agent.llm_planner import DEFAULT_ENDPOINT, LlmPlanner, LlmPlannerError
 from agent.models import DEFAULT_MAX_ACTIONS, DEFAULT_MAX_STEPS, describe_action
 from agent.planner import DeterministicMockPlanner
 from agent.verifier import Verifier
@@ -53,6 +54,36 @@ def build_parser():
         help="session log path (redacted)",
     )
     p.add_argument("--no-log", action="store_true", help="disable session logging")
+    p.add_argument(
+        "--planner",
+        choices=["mock", "local"],
+        default="mock",
+        help="planner: deterministic mock (default, offline) or local LLM",
+    )
+    p.add_argument(
+        "--llm-endpoint",
+        default=DEFAULT_ENDPOINT,
+        help="local model server base URL (loopback only by default; llama.cpp :8080)",
+    )
+    p.add_argument(
+        "--llm-model", default="local-model", help="model id sent to the server"
+    )
+    p.add_argument(
+        "--llm-timeout",
+        type=float,
+        default=120.0,
+        help="local inference timeout seconds (CPU models can be slow)",
+    )
+    p.add_argument(
+        "--llm-allow-nonlocal",
+        action="store_true",
+        help="allow a non-loopback endpoint (NOT recommended: screen data leaves this machine)",
+    )
+    p.add_argument(
+        "--llm-json-schema",
+        action="store_true",
+        help="request llama.cpp json_schema constrained decoding (server must support it)",
+    )
     return p
 
 
@@ -66,6 +97,32 @@ def _ask(prompt):
 def main(argv=None):
     args = build_parser().parse_args(argv)
     planner = DeterministicMockPlanner()
+    llm = None
+    if args.planner == "local":
+        try:
+            llm = LlmPlanner(
+                args.llm_endpoint,
+                args.llm_model,
+                timeout=args.llm_timeout,
+                max_actions=args.max_actions,
+                allow_nonlocal=args.llm_allow_nonlocal,
+                use_json_schema=args.llm_json_schema,
+            )
+        except LlmPlannerError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        planner = llm
+        ok, detail = llm.health_check()
+        print(
+            f"Local model server ({args.llm_endpoint}): {'available' if ok else 'UNAVAILABLE'} ({detail})"
+        )
+        if not ok:
+            print(
+                "Start a local server first, e.g. llama-server -m MODEL.gguf "
+                "--host 127.0.0.1 --port 8080 -c 4096 (see README), or use "
+                "--planner mock. No external fallback is attempted.",
+                file=sys.stderr,
+            )
     if args.execute:
         controller = ADBController(
             dry_run=False, serial=args.serial, timeout=args.timeout
@@ -119,7 +176,16 @@ def main(argv=None):
     session = agent.run(args.task)
     print(f"Task: {args.task}")
     print(f"Mode: {'execute' if args.execute else 'dry-run (no device action)'}")
-    print(f"Planner: {planner.name} (deterministic mock -- no AI/NLU yet)")
+    if llm is not None:
+        valid = {True: "valid", False: "INVALID", None: "not attempted"}[
+            llm.last_response_valid
+        ]
+        print(
+            f"Planner: {llm.name} (local LLM at {args.llm_endpoint}, model {args.llm_model!r}); "
+            f"response: {valid}; plan passed validation: {llm.last_response_valid is True}"
+        )
+    else:
+        print(f"Planner: {planner.name} (deterministic mock -- no AI)")
     print(
         f"Status: {session.status}  steps={session.steps}  actions={session.planned_action_types}"
     )

@@ -50,6 +50,7 @@ Everything runs locally against your own device over a USB ADB connection.
 | Unified screen observation | ✅ Implemented | `ScreenObservation` JSON (device + screenshot + elements + OCR), hierarchy/OCR de-duplicated with source preserved |
 | Coordinate mapping | ✅ Implemented | Bounds → center coordinates, display validation helpers (observation only — never taps) |
 | Natural-language agent loop | ⚠️ Implemented (mock planner) | Bounded observe→plan→validate→approve→act→verify in `src/agent/`; deterministic mock planner only — no AI/NLU yet (Phase 4) |
+| Local LLM planner | ⚠️ Implemented (untested live) | `--planner local` talks to a local llama.cpp/LM Studio/Ollama OpenAI-compatible server; text-only from structured observation, strict JSON + same validation/approvals; no real inference test yet — see [Local LLM planner](#local-llm-planner-phase-4) |
 | AI / vision-language models | ❌ Planned | See [Roadmap](ROADMAP.md), Phase 4 |
 
 ## Architecture
@@ -297,6 +298,45 @@ uv run python src/agent/cli.py "go home" --execute --serial <serial> --max-actio
 
 Supported actions: `tap`, `swipe`, `type_text`, `press_key` (`BACK`/`HOME`/`ENTER`/`APP_SWITCH`), `wait` — each validated against the detected display. Dry-run is the default; execution requires `--execute` plus interactive approval. The deterministic mock planner understands only the tiny grammar in `--help`; everything else is rejected as ambiguous. No AI/NLU is implemented yet (Phase 4). Session logs (`logs/agent.jsonl`, git-ignored) record action types/statuses only — never typed text, screenshots, hierarchy XML, or OCR text.
 
+## Local LLM planner (Phase 4)
+
+`--planner local` uses a **local** OpenAI-compatible model server (llama.cpp
+`llama-server`, LM Studio, or Ollama) to propose plans from the structured
+`ScreenObservation`. The default `--planner mock` (deterministic, offline) is
+unchanged, and dry-run remains the default either way. **No real local
+inference has been tested yet** — the tests use a fake HTTP transport — and
+**no vision support is implemented**: the model receives only a compact,
+secret-scrubbed text summary (elements, bounds, tap centers, clickable/enabled
+flags, capped OCR), never screenshots or raw hierarchy XML.
+
+```bash
+# 1. (manual, nothing is downloaded automatically) get a small GGUF and serve it:
+llama-server -m Qwen_Qwen3-1.7B-Q4_K_M.gguf --host 127.0.0.1 --port 8080 -c 4096
+
+# 2. dry-run with the local planner (no device action):
+uv run python src/agent/cli.py "Open Settings" --planner local
+# options: --llm-endpoint http://127.0.0.1:8080 --llm-model <id> --llm-timeout 120
+#          --llm-json-schema  (llama.cpp constrained decoding, if your build supports it)
+```
+
+Model findings (verified against Hugging Face metadata, not by running them):
+Qwen3-0.6B Q4_K_M ≈ 484 MB and Qwen3-1.7B Q4_K_M ≈ 1282 MB (bartowski GGUFs;
+Qwen's official GGUF repos ship only Q8_0 ≈ 639 MB / 1.83 GB), native context
+40960. Qwen3.5-0.8B is a vision (image-text-to-text) model and is **not** used
+here. On this 8 GB machine prefer the 0.6B Q4_K_M (or 1.7B Q4_K_M if memory
+allows) with `-c 4096`; small models may still produce invalid JSON often —
+output is always strictly validated.
+
+Safety: the model can never grant itself permissions. Model-supplied
+`sensitive`/`requires_confirmation`/permission fields are stripped and
+sensitivity is recomputed by trusted Python code; its JSON must pass the same
+`extra="forbid"` + `validate_plan` checks (action allow-list, coordinates
+within the display, key/text/wait limits, `max_actions`) as the mock planner,
+and the existing approval flow still applies. Screen text is treated as
+untrusted data (prompt-injection defence in the system prompt). Endpoints are
+loopback-only unless `--llm-allow-nonlocal` is explicitly given; there is one
+request, no retry, and **never** a fallback to a cloud service.
+
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |
@@ -322,7 +362,7 @@ Supported actions: `tap`, `swipe`, `type_text`, `press_key` (`BACK`/`HOME`/`ENTE
   are given (no device is contacted in dry-run).
 - Screenshot comparison reports visual change only; it cannot prove an
   action succeeded. OCR requires the optional Tesseract system executable.
-- The agent planner is a deterministic mock (tiny grammar: `go home`, `go back`, `press enter`, `recent apps`, `type <text>`, `tap <visible label>`, `swipe up/down/left/right`, `wait <n>s`); ambiguous tasks are rejected. Real understanding is Phase 4.
+- The default agent planner is a deterministic mock (tiny grammar: `go home`, `go back`, `press enter`, `recent apps`, `type <text>`, `tap <visible label>`, `swipe up/down/left/right`, `wait <n>s`); ambiguous tasks are rejected. An optional local-LLM planner exists (`--planner local`, text-only, live inference untested).
 - Verification distinguishes SUCCESS/FAILURE/UNCERTAIN; a changed screenshot alone never proves success, and uncertain results stop the session. Actions are deliberately never retried.
 
 ## Roadmap
