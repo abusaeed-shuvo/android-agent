@@ -14,15 +14,20 @@ Status markers:
 
 Goal: talk to a real Android device reliably and safely over ADB.
 
-- ✅ Reliable ADB connection via subprocess calls (`adb exec-out`, `adb shell`)
-- ✅ Device information (model, Android version) via `getprop`
-- ⚠️ Display resolution detection — currently hardcoded to 1080×2400 in `Device`
-- ✅ Screenshot capture (`adb exec-out screencap -p`, PNG-header validation)
-- ✅ Tap, swipe, text (`text()` in code, no CLI flag yet), and key-event controls
-  (`BACK`, `HOME`, `ENTER`, `APP_SWITCH`)
+- ✅ Reliable ADB connection via shared `AdbClient` (`src/device/adb.py`): subprocess
+  calls (`adb exec-out`, `adb shell`), optional `--serial`, configurable `--timeout`
+- ✅ Device information (model, Android version, display size) via `getprop`/`wm size`
+  in a reusable `DeviceInfo` structure
+- ✅ Display resolution detection — `wm size` (override preferred), malformed output
+  handled; `--width/--height` fallback for dry-run
+- ✅ Screenshot capture (`adb exec-out screencap -p`, PNG validation, timeouts)
+- ✅ Tap, swipe (validated duration), text (`--text` CLI flag, `%s`/`%%` escaping),
+  and key-event controls (`BACK`, `HOME`, `ENTER`, `APP_SWITCH`)
 - ✅ Coordinate bounds validation before any action
-- ✅ Dry-run execution (default); real actions require `--execute`
-- ⚠️ Error handling — `check=True` plus a few explicit errors; no retries/timeouts
+- ✅ Dry-run execution (default); real actions require `--execute` and pass
+  ADB/device/display readiness checks first; actions are never silently retried
+- ✅ Error handling — `AdbError` with command/exit/stderr, timeouts, clean CLI errors
+- ✅ Test suite — `uv run pytest` (mocked ADB, no device required)
 - ⚠️ Action logging — printed to stdout; no log files or structured logging yet
 
 ## Phase 2 — Screen understanding
@@ -67,7 +72,7 @@ Goal: make the tool pleasant to run, debug, and contribute to.
 - ❌ Better logging and debugging (log files, verbosity levels, action traces)
 - ⚠️ Documentation and examples — README/ROADMAP/CONTRIBUTING exist; worked
   examples are still TODO
-- ❌ Test suite — `tests/` is currently empty
+- ✅ Test suite — `tests/` (mocked subprocess; see Phase 1)
 
 ## How to influence the roadmap
 

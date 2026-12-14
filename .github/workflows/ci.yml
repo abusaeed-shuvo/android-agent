@@ -23,15 +23,14 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      # Non-blocking for now: ruff currently reports pre-existing style
-      # issues in src/ (shebang whitespace, executable bits, import order).
-      # Remove continue-on-error once those are fixed.
       - name: Lint
-        continue-on-error: true
         run: uv run ruff check .
+
+      - name: Format check
+        run: uv run ruff format --check .
+
+      - name: Test
+        run: uv run pytest
 
       - name: Dry-run smoke check
         run: uv run python src/control/adb_controller.py --tap 540 1200
-
-      # `pytest` is intentionally not run yet: tests/ is empty. Add a
-      # `uv run pytest` step once the first tests land.

@@ -34,12 +34,15 @@ Everything runs locally against your own device over a USB ADB connection.
 | Capability | Status | Notes |
 | --- | --- | --- |
 | Screenshot capture | ✅ Implemented | `adb exec-out screencap -p`, PNG validation, timestamped files in `screenshots/` |
-| Device info | ✅ Implemented | Model and Android version via `getprop` |
-| Tap / swipe | ✅ Implemented | With coordinate bounds checking |
-| Text input | ✅ In code | `ADBController.text()` exists; no CLI flag yet |
+| Device info | ✅ Implemented | Model, Android version, and display size via `getprop`/`wm size` (`DeviceInfo`) |
+| Tap / swipe | ✅ Implemented | Coordinate + swipe-duration validation against the detected display |
+| Text input | ✅ Implemented | `--text` CLI flag; spaces/specials escaped for `input text` (see Known limitations) |
 | Key events | ✅ Implemented | `BACK`, `HOME`, `ENTER`, `APP_SWITCH` only |
-| Dry-run mode | ✅ Implemented | Default; prints the command instead of running it |
-| Display resolution | ⚠️ Partial | Hardcoded to 1080×2400 in `Device`; not detected from the device yet |
+| Dry-run mode | ✅ Implemented | Default; prints the command instead of running it. Real actions require `--execute` |
+| Display resolution | ✅ Implemented | Detected with `wm size` (override size preferred); `--width/--height` for dry-run |
+| Multi-device | ✅ Implemented | `--serial` on both CLIs (`adb -s <serial>`) |
+| Timeouts/errors | ✅ Implemented | Configurable `--timeout` (default 10s); clear `AdbError` messages; no silent retries |
+| Tests | ✅ Implemented | `uv run pytest` — mocked ADB, no phone required |
 | Action logging | ⚠️ Partial | Actions are printed to stdout; no log files or structured logging yet |
 | OCR / screen understanding | ❌ Planned | See [Roadmap](ROADMAP.md), Phase 2 |
 | Natural-language agent loop | ❌ Planned | See [Roadmap](ROADMAP.md), Phase 3 |
@@ -81,13 +84,14 @@ Everything runs locally against your own device over a USB ADB connection.
 ├── SECURITY.md
 ├── CODE_OF_CONDUCT.md
 ├── LICENSE                         # MIT
+│   ├── device/adb.py                 # Shared AdbClient: serial, timeouts, DeviceInfo, wm-size parsing
 ├── src/
 │   ├── control/
-│   │   └── adb_controller.py       # Tap, swipe, text, key events (dry-run default)
+│   │   └── adb_controller.py       # Tap, swipe, text (`--text`), key events (dry-run default)
 │   ├── vision/
 │   │   └── screen_observer.py      # Screenshot capture and device info
 │   └── agent/                      # Empty — reserved for the agent loop
-├── tests/                          # Empty — first tests welcome
+├── tests/                          # Pytest suite (mocked ADB; no device needed)
 ├── screenshots/                    # Captured screenshots (git-ignored, .gitkeep only)
 └── logs/                           # Runtime logs (git-ignored, .gitkeep only)
 ```
@@ -177,10 +181,14 @@ uv run python src/control/adb_controller.py --swipe 200 1800 200 600
 
 uv run python src/control/adb_controller.py --key HOME
 # [DRY RUN] ['input', 'keyevent', 'HOME']
+
+uv run python src/control/adb_controller.py --text "hello world"
+# spaces are escaped as %s for Android's `input text` command
 ```
 
-Coordinates are validated against the currently assumed 1080×2400 display;
-out-of-bounds values raise `ValueError` before anything runs.
+Coordinates are validated against the detected display size (`wm size`, or
+`--width/--height` in dry-run); out-of-bounds values raise `ValueError`
+before anything runs.
 
 ### Execute a real action
 
@@ -193,7 +201,12 @@ out-of-bounds values raise `ValueError` before anything runs.
 uv run python src/control/adb_controller.py --execute --key HOME
 uv run python src/control/adb_controller.py --execute --tap 540 1200
 uv run python src/control/adb_controller.py --execute --swipe 200 1800 200 600
+uv run python src/control/adb_controller.py --execute --text "hello world"
+uv run python src/control/adb_controller.py --execute --serial <serial> --tap 540 1200
 ```
+
+With `--execute`, the controller first checks ADB/device availability and
+detects the real display size, then runs the action exactly once (no retries).
 
 Running the controller with no action prints its help:
 
@@ -205,10 +218,11 @@ uv run python src/control/adb_controller.py --help
 
 There is currently no configuration file or environment-variable settings.
 Behaviour is controlled purely by CLI flags (`--execute`, `--tap`, `--swipe`,
-`--key`, `--output`, `--info`) and by defaults in the source:
+`--swipe-duration`, `--text`, `--key`, `--serial`, `--timeout`, `--width`,
+`--height`, `--output`, `--info`) and by defaults in the source:
 
-- display size 1080×2400 (`Device` in `src/control/adb_controller.py`)
-- default swipe duration 300 ms
+- display size detected via `wm size` on `--execute` (fallback `--width/--height`, else 1080×2400)
+- default swipe duration 300 ms (0–60000 ms); ADB timeout 10 s (`--timeout`)
 - screenshots directory `screenshots/` (next to the project root)
 
 Configuration management is planned for Phase 5 — see [Roadmap](ROADMAP.md).
@@ -220,23 +234,25 @@ Configuration management is planned for Phase 5 — see [Roadmap](ROADMAP.md).
 | `adb: command not found` | Install platform-tools and make sure `adb` is on your `PATH`; verify with `adb --version` |
 | `adb devices` shows `unauthorized` | Unlock the phone and accept the *Allow USB debugging?* prompt |
 | `adb devices` is empty | Try another USB cable/port, enable USB debugging, or run `adb kill-server && adb start-server` |
-| `RuntimeError: ADB did not return a valid PNG image` | The device/emulator did not return PNG data — check `adb devices` state and retry |
-| `ValueError: Invalid X/Y coordinate` | Coordinates must fit the hardcoded 1080×2400 display for now; the screenshot size shows your real resolution |
-| `subprocess.CalledProcessError` on `--execute` | The underlying `adb shell` command failed; re-run in dry-run mode to inspect it, then check device state |
+| `ADB did not return a valid PNG image` | The device/emulator did not return PNG data — check `adb devices` state and retry |
+| `ValueError: Invalid X/Y coordinate` | Coordinates exceed the detected display; in dry-run use `--width/--height` matching your device |
+| `AdbError: ... timed out` / `failed (exit N)` on `--execute` | ADB timed out or failed (message shows command + stderr); re-run in dry-run mode to inspect it. Actions are never auto-retried |
 
 ## Known limitations
 
-- Display resolution is hardcoded (1080×2400), so coordinate validation is wrong
-  on devices with a different resolution.
+- `input text` limitations: newlines cannot be typed (use `--key ENTER`);
+  quotes/backslashes and some IME-specific characters may still be
+  device/keyboard dependent. Spaces (`%s`) and `%` (`%%`) are escaped; shell
+  metacharacters are backslash-escaped, but exotic Unicode/combining input is
+  not guaranteed on every IME.
 - Only `BACK`, `HOME`, `ENTER`, and `APP_SWITCH` key events are allowed.
-- Text input exists in code (`ADBController.text()`) but has no CLI flag yet, and
-  text containing spaces/special characters has not been handled.
+- In dry-run mode the display falls back to 1080×2400 unless `--width/--height`
+  are given (no device is contacted in dry-run).
 - Screenshots are saved but never inspected: no OCR, UI detection, or
   verification of action results yet.
-- Output is printed to stdout only — no structured logging, retries, or timeouts.
-- `src/agent/` and `tests/` are empty; there is no test suite yet.
-- A single attached device is assumed; multi-device `adb -s <serial>` support is
-  not implemented.
+- Output is printed to stdout only — no structured logging yet. Actions are
+  deliberately never retried (a repeat could duplicate tap/text input).
+- `src/agent/` is still empty (agent loop is Phase 3).
 
 ## Roadmap
 

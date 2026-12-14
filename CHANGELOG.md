@@ -12,6 +12,11 @@ released yet. Everything below is unreleased work in progress.
 
 ### Added
 
+- Phase 1 core foundation: shared `AdbClient` (`src/device/adb.py`) with
+  `--serial` support, configurable timeouts, dynamic display detection
+  (`wm size`), `DeviceInfo`, and no-retry `AdbError` handling; controller
+  `--text`/`--width`/`--height`/`--serial`/`--timeout` flags, swipe-duration
+  and text (`%s`/`%%`) validation; pytest suite (mocked ADB).
 - ADB controller (`src/control/adb_controller.py`): tap, swipe, text (`text()`
   method, no CLI flag yet), and allow-listed key events (`BACK`, `HOME`,
   `ENTER`, `APP_SWITCH`) via `adb shell input`, with coordinate validation and
@@ -31,5 +36,5 @@ released yet. Everything below is unreleased work in progress.
 
 ### Known limitations of the unreleased code
 
-- Display size is hardcoded to 1080×2400 rather than detected from the device.
-- No tests yet (`tests/` is empty); no OCR, screen understanding, or AI features.
+- Display size now detected from the device; dry-run falls back to 1080×2400
+  unless `--width/--height` are given. No OCR/screen understanding/AI yet.

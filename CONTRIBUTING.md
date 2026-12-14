@@ -12,7 +12,7 @@ Python 3.13 (uv can install it), and `adb` from Android platform-tools on your
 `PATH` (see [README.md](README.md#android-setup)).
 
 ```bash
-git clone <this-repository-url>
+git clone https://github.com/abusaeed-shuvo/android-agent.git
 cd android-agent
 uv sync            # creates .venv from uv.lock, incl. dev tools
 ```
